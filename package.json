@@ -1,0 +1,1 @@
+{"description":"Procedural isometric rooms from a seed. One HTML file, export PNG/SVG. Agent skill included.","engines":{"node":">=18"},"license":"MIT","name":"isoseed","scripts":{"build":"node tools/build-player.mjs","serve":"python3 -m http.server 8000","test":"node --test"},"type":"module","version":"0.1.0"}

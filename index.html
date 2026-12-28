@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IsoSeed — procedural isometric rooms from a seed</title>
+<style>
+  :root { --ink:#26302a; --paper:#f4efe6; --accent:#b5522f; --line:#d9d0bd; --card:#fffdf7; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif; background:var(--paper); color:var(--ink); }
+  header { padding:22px 24px 6px; display:flex; flex-wrap:wrap; gap:6px 18px; align-items:baseline; }
+  h1 { margin:0; font-size:32px; letter-spacing:-.5px; }
+  h1 span { color:var(--accent); }
+  header p { margin:0; color:#5c665e; max-width:620px; }
+  main { display:grid; grid-template-columns:1fr minmax(280px,340px); gap:20px; padding:16px 24px 34px; align-items:start; }
+  @media (max-width:900px){ main{grid-template-columns:1fr;} }
+  canvas#room { width:100%; height:auto; background:var(--paper); border:1px solid var(--line); border-radius:16px; display:block; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  label { display:block; font-size:13px; font-weight:700; margin:14px 0 6px; }
+  label:first-child { margin-top:0; }
+  input[type=text], select { width:100%; font:inherit; font-size:14px; border:1px solid var(--line);
+    border-radius:10px; padding:10px; background:#fff; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .row > * { flex:1; }
+  button { font:inherit; font-size:14px; font-weight:700; border-radius:10px; padding:10px 12px;
+    border:1.5px solid var(--ink); background:#fff; cursor:pointer; }
+  button.primary { background:var(--ink); color:#fff; }
+  button.accent { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .hint { font-size:12.5px; color:#5c665e; line-height:1.55; }
+  #status { font-size:13px; color:#5c665e; min-height:18px; margin-top:8px; }
+  .thumbs { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:8px; }
+  .thumbs canvas { width:100%; height:auto; border:1px solid var(--line); border-radius:10px; cursor:pointer; background:var(--paper); }
+  .thumbs canvas:hover { border-color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Iso<span>Seed</span></h1>
+  <p>A cozy isometric room generated from a seed — furniture, rug, window light,
+     maybe a cat. Same seed, same room, everywhere. Export PNG or SVG.</p>
+</header>
+<main>
+  <section>
+    <canvas id="room" width="820" height="430"></canvas>
+    <p class="hint">Every room below is a different seed. Click one to move in.</p>
+    <div class="thumbs" id="thumbs"></div>
+  </section>
+  <section class="panel">
+    <label for="seed">Seed</label>
+    <div class="row">
+      <input type="text" id="seed" value="cozy-1" style="flex:2">
+      <button id="randomSeed">Random</button>
+    </div>
+    <label for="theme">Theme</label>
+    <select id="theme">
+      <option value="">From seed (surprise me)</option>
+      <option value="cozy">Cozy</option>
+      <option value="mint">Mint</option>
+      <option value="sunset">Sunset</option>
+      <option value="navy">Navy night</option>
+      <option value="sakura">Sakura</option>
+    </select>
+    <label>Export &amp; share</label>
+    <div class="row">
+      <button class="accent" id="exportPng">PNG</button>
+      <button id="exportSvg">SVG</button>
+      <button class="primary" id="copyLink">Copy link</button>
+    </div>
+    <div id="status"></div>
+    <p class="hint">Batch rooms from the terminal:<br>
+    <code>node tools/isoseed.mjs gallery --count 12 --seed home --out-dir out/</code></p>
+    <p class="hint">Agents can design rooms too — the included skill teaches them
+    seeds, themes, and how to render a gallery for a game or a story.</p>
+  </section>
+</main>
+
+<script type="application/json" id="themes">{"cozy":{"wallL":"#e8dcc8","wallR":"#dcc9a8","floorA":"#c89b6d","floorB":"#bd8f5f","accent":"#b5522f","fabric":"#7d8c5c","wood":"#8a5a33"},"mint":{"wallL":"#dcefe4","wallR":"#c4e2d2","floorA":"#d9c7a7","floorB":"#cdb691","accent":"#2f7d6b","fabric":"#e4a33c","wood":"#7a5230"},"sunset":{"wallL":"#f6ddc4","wallR":"#eec39b","floorA":"#b97a56","floorB":"#a96c4a","accent":"#c93b2e","fabric":"#38618c","wood":"#6e4525"},"navy":{"wallL":"#2e3a52","wallR":"#24304a","floorA":"#8a6a4a","floorB":"#7c5f42","accent":"#e0a526","fabric":"#a63d40","wood":"#5d4028"},"sakura":{"wallL":"#f9e3e0","wallR":"#f2cfc9","floorA":"#dcc0a4","floorB":"#d0b08e","accent":"#c4506e","fabric":"#6b8f71","wood":"#86603c"}}</script>
+<script>
+'use strict';
+const THEMES = JSON.parse(document.getElementById('themes').textContent);
+
+
+function hashSeed(value) {
+  const text = String(value ?? 'isoseed');
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const CATALOG = [
+  { kind: 'bed', w: 2, d: 3 },
+  { kind: 'desk', w: 2, d: 1 },
+  { kind: 'sofa', w: 3, d: 1 },
+  { kind: 'shelf', w: 2, d: 1 },
+  { kind: 'table', w: 2, d: 2 },
+  { kind: 'plant', w: 1, d: 1 },
+  { kind: 'lamp', w: 1, d: 1 },
+  { kind: 'plant', w: 1, d: 1 },
+];
+
+function buildScene(seed = 'cozy-1', themeName = null) {
+  const rand = mulberry32(hashSeed(seed));
+  const themeKeys = Object.keys(THEMES);
+  const theme = themeName && THEMES[themeName] ? themeName : themeKeys[Math.floor(rand() * themeKeys.length)];
+  const room = { w: 6, d: 6, wallH: 3.2 };
+  const occupied = new Set();
+  const items = [];
+  const shuffled = [...CATALOG].sort(() => rand() - 0.5);
+  // Always include one hero piece so the room reads as a room.
+  const hero = shuffled.find((i) => ['bed', 'sofa', 'desk'].includes(i.kind));
+  const queue = [hero, ...shuffled.filter((i) => i !== hero)];
+
+  for (const item of queue) {
+    if (items.length >= 6) break;
+    let placed = false;
+    for (let attempt = 0; attempt < 40 && !placed; attempt++) {
+      const gx = Math.floor(rand() * (room.w - item.w + 1));
+      const gy = Math.floor(rand() * (room.d - item.d + 1));
+      const cells = [];
+      for (let x = gx; x < gx + item.w; x++) for (let y = gy; y < gy + item.d; y++) cells.push(`${x},${y}`);
+      if (cells.some((c) => occupied.has(c))) continue;
+      cells.forEach((c) => occupied.add(c));
+      items.push({ ...item, gx, gy, variant: Math.floor(rand() * 3) });
+      placed = true;
+    }
+  }
+  items.sort((a, b) => (a.gx + a.gy) - (b.gx + b.gy));
+
+  const decor = {
+    windowSide: rand() < 0.5 ? 'left' : 'right',
+    windowAt: 1 + Math.floor(rand() * 3),
+    posters: [0, 1].map(() => ({ side: rand() < 0.5 ? 'left' : 'right', at: Math.floor(rand() * 5), hue: Math.floor(rand() * 3) })),
+    rug: { gx: 1 + Math.floor(rand() * 2), gy: 1 + Math.floor(rand() * 2), w: 3, d: 2 },
+    cat: rand() < 0.65,
+    catAt: { gx: 1 + Math.floor(rand() * 4), gy: 2 + Math.floor(rand() * 3) },
+    stringLights: rand() < 0.5,
+  };
+  return { seed: String(seed), theme, palette: THEMES[theme], room, items, decor };
+}
+
+const TILE_W = 64, TILE_H = 32, Z = 34;
+const VIEW = { width: 820, height: 430, ox: 410, oy: 138 };
+
+function shade(hex, factor) {
+  const n = parseInt(hex.slice(1), 16);
+  const channel = (v) => Math.max(0, Math.min(255, Math.round(v * factor)));
+  const r = channel(n >> 16), g = channel((n >> 8) & 255), b = channel(n & 255);
+  return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, '0')}`;
+}
+
+function project(gx, gy, z = 0) {
+  return [VIEW.ox + (gx - gy) * (TILE_W / 2), VIEW.oy + (gx + gy) * (TILE_H / 2) - z * Z];
+}
+const poly = (points, fill, opacity) => ({ type: 'poly', points, fill, ...(opacity ? { opacity } : {}) });
+const circle = (cx, cy, r, fill, opacity) => ({ type: 'circle', cx, cy, r, fill, ...(opacity ? { opacity } : {}) });
+const ellipse = (cx, cy, rx, ry, fill, opacity) => ({ type: 'ellipse', cx, cy, rx, ry, fill, ...(opacity ? { opacity } : {}) });
+const line = (points, stroke, width = 2) => ({ type: 'line', points, stroke, width });
+
+function box(shapes, gx, gy, w, d, z0, h, color) {
+  const top = [project(gx, gy, z0 + h), project(gx + w, gy, z0 + h), project(gx + w, gy + d, z0 + h), project(gx, gy + d, z0 + h)];
+  const left = [project(gx, gy + d, z0), project(gx + w, gy + d, z0), project(gx + w, gy + d, z0 + h), project(gx, gy + d, z0 + h)];
+  const right = [project(gx + w, gy, z0), project(gx + w, gy + d, z0), project(gx + w, gy + d, z0 + h), project(gx + w, gy, z0 + h)];
+  shapes.push(poly(left, shade(color, 0.78)), poly(right, shade(color, 0.6)), poly(top, shade(color, 1.08)));
+}
+
+function wallQuad(side, at, span, z0, z1) {
+  if (side === 'left') return [project(0, at, z0), project(0, at + span, z0), project(0, at + span, z1), project(0, at, z1)];
+  return [project(at, 0, z0), project(at + span, 0, z0), project(at + span, 0, z1), project(at, 0, z1)];
+}
+
+function drawItem(shapes, item, pal) {
+  const { gx, gy, w, d, kind, variant } = item;
+  if (kind === 'bed') {
+    box(shapes, gx, gy, w, d, 0, 0.42, pal.wood);
+    box(shapes, gx + 0.08, gy + 0.08, w - 0.16, d - 0.16, 0.42, 0.22, '#f3ead9');
+    box(shapes, gx + 0.08, gy + d * 0.38, w - 0.16, d * 0.54, 0.64, 0.1, variant === 1 ? pal.fabric : pal.accent);
+    box(shapes, gx + 0.25, gy + 0.18, w - 0.5, 0.55, 0.64, 0.16, '#fffaf0');
+    box(shapes, gx, gy - 0.02, w, 0.14, 0, 1.0, shade(pal.wood, 0.85));
+  } else if (kind === 'desk') {
+    box(shapes, gx, gy, w, d, 0.72, 0.1, pal.wood);
+    for (const [lx, ly] of [[0.08, 0.08], [w - 0.2, 0.08], [0.08, d - 0.2], [w - 0.2, d - 0.2]]) box(shapes, gx + lx, gy + ly, 0.12, 0.12, 0, 0.72, shade(pal.wood, 0.8));
+    box(shapes, gx + 0.45, gy + 0.18, 0.95, 0.1, 0.82, 0.62, '#22262e');
+    const [sx, sy] = project(gx + 0.92, gy + 0.3, 1.12);
+    shapes.push(poly([[sx - 26, sy - 12], [sx + 4, sy - 27], [sx + 4, sy + 9], [sx - 26, sy + 24]], pal.accent, 0.85));
+    box(shapes, gx + 0.55, gy + 0.55, 0.7, 0.3, 0.82, 0.05, '#333a45');
+  } else if (kind === 'sofa') {
+    box(shapes, gx, gy + 0.15, w, d - 0.15, 0.18, 0.42, pal.fabric);
+    box(shapes, gx, gy, w, 0.28, 0.18, 0.85, shade(pal.fabric, 0.9));
+    box(shapes, gx, gy + 0.1, 0.32, d - 0.1, 0.18, 0.68, shade(pal.fabric, 0.82));
+    box(shapes, gx + w - 0.32, gy + 0.1, 0.32, d - 0.1, 0.18, 0.68, shade(pal.fabric, 0.82));
+    box(shapes, gx + 0.45, gy + 0.42, 0.62, 0.5, 0.6, 0.14, pal.accent);
+    box(shapes, gx + w - 1.1, gy + 0.42, 0.62, 0.5, 0.6, 0.14, shade(pal.accent, 1.25));
+  } else if (kind === 'shelf') {
+    box(shapes, gx, gy, w, 0.42, 0, 1.9, pal.wood);
+    const bookColors = [pal.accent, pal.fabric, '#38618c', '#e0a526', '#7d4a6b'];
+    for (let shelf = 0; shelf < 3; shelf++) {
+      const z = 0.35 + shelf * 0.52;
+      for (let b = 0; b < 6; b++) {
+        if ((b + shelf + variant) % 5 === 4) continue;
+        box(shapes, gx + 0.14 + b * 0.29, gy + 0.3, 0.2, 0.14, z, 0.36, bookColors[(b + shelf) % bookColors.length]);
+      }
+    }
+  } else if (kind === 'table') {
+    box(shapes, gx, gy, w, d, 0.62, 0.1, pal.wood);
+    for (const [lx, ly] of [[0.1, 0.1], [w - 0.22, 0.1], [0.1, d - 0.22], [w - 0.22, d - 0.22]]) box(shapes, gx + lx, gy + ly, 0.12, 0.12, 0, 0.62, shade(pal.wood, 0.8));
+    const [mx, my] = project(gx + w * 0.68, gy + d * 0.4, 0.72);
+    shapes.push(ellipse(mx, my, 11, 6, pal.accent), ellipse(mx, my - 5, 10, 5, shade(pal.accent, 1.2)));
+    box(shapes, gx + 0.3, gy + 0.5, 0.62, 0.45, 0.72, 0.07, pal.fabric);
+  } else if (kind === 'plant') {
+    box(shapes, gx + 0.22, gy + 0.22, 0.56, 0.56, 0, 0.5, '#b5522f');
+    const [cx, cy] = project(gx + 0.5, gy + 0.5, 0.5);
+    const greens = ['#4a7c43', '#5d9153', '#3c6b38'];
+    [[0, -34, 24], [-20, -20, 18], [20, -22, 19], [-8, -48, 17], [12, -46, 15]].forEach(([dx, dy, r], i) =>
+      shapes.push(circle(cx + dx, cy + dy, r, greens[(i + variant) % 3])));
+  } else if (kind === 'lamp') {
+    const [cx, cy] = project(gx + 0.5, gy + 0.5, 0);
+    shapes.push(ellipse(cx, cy, 17, 8, '#333a45'));
+    shapes.push(line([[cx, cy], [cx, cy - 74]], '#333a45', 4));
+    shapes.push(circle(cx, cy - 86, 34, '#ffd98a', 0.35));
+    shapes.push(poly([[cx - 13, cy - 104], [cx + 13, cy - 104], [cx + 22, cy - 68], [cx - 22, cy - 68]], pal.accent));
+  }
+}
+
+function sceneToShapes(scene) {
+  const pal = scene.palette, { room, decor } = scene;
+  const shapes = [];
+  // walls
+  shapes.push(poly([project(0, 0, 0), project(0, room.d, 0), project(0, room.d, room.wallH), project(0, 0, room.wallH)], pal.wallL));
+  shapes.push(poly([project(0, 0, 0), project(room.w, 0, 0), project(room.w, 0, room.wallH), project(0, 0, room.wallH)], pal.wallR));
+  // window
+  shapes.push(poly(wallQuad(decor.windowSide, decor.windowAt, 1.7, 1.25, 2.75), '#bfe3f2'));
+  shapes.push(poly(wallQuad(decor.windowSide, decor.windowAt + 0.82, 0.07, 1.25, 2.75), '#fffaf0'));
+  shapes.push(poly(wallQuad(decor.windowSide, decor.windowAt, 1.7, 1.96, 2.03), '#fffaf0'));
+  const [sunX, sunY] = decor.windowSide === 'left'
+    ? project(0, decor.windowAt + 0.45, 2.4) : project(decor.windowAt + 0.45, 0, 2.4);
+  shapes.push(circle(sunX, sunY, 13, '#ffd166'));
+  // posters
+  const posterColors = [pal.accent, pal.fabric, '#38618c'];
+  decor.posters.forEach((p) => {
+    shapes.push(poly(wallQuad(p.side, p.at + 0.18, 0.72, 1.55, 2.5), '#fffaf0'));
+    shapes.push(poly(wallQuad(p.side, p.at + 0.28, 0.52, 1.68, 2.36), posterColors[p.hue]));
+  });
+  // floor tiles
+  for (let gx = 0; gx < room.w; gx++) for (let gy = 0; gy < room.d; gy++) {
+    shapes.push(poly([project(gx, gy), project(gx + 1, gy), project(gx + 1, gy + 1), project(gx, gy + 1)],
+      (gx + gy) % 2 ? pal.floorA : pal.floorB));
+  }
+  // rug
+  const r = decor.rug;
+  shapes.push(poly([project(r.gx, r.gy, 0.02), project(r.gx + r.w, r.gy, 0.02), project(r.gx + r.w, r.gy + r.d, 0.02), project(r.gx, r.gy + r.d, 0.02)], shade(pal.accent, 1.15)));
+  shapes.push(poly([project(r.gx + 0.25, r.gy + 0.25, 0.03), project(r.gx + r.w - 0.25, r.gy + 0.25, 0.03), project(r.gx + r.w - 0.25, r.gy + r.d - 0.25, 0.03), project(r.gx + 0.25, r.gy + r.d - 0.25, 0.03)], shade(pal.fabric, 1.2)));
+  // furniture
+  scene.items.forEach((item) => drawItem(shapes, item, pal));
+  // cat
+  if (decor.cat) {
+    const [cx, cy] = project(decor.catAt.gx + 0.5, decor.catAt.gy + 0.5, 0.05);
+    shapes.push(ellipse(cx, cy, 26, 13, '#3a3a42'));
+    shapes.push(circle(cx + 24, cy - 9, 12, '#3a3a42'));
+    shapes.push(poly([[cx + 16, cy - 18], [cx + 20, cy - 29], [cx + 25, cy - 19]], '#3a3a42'));
+    shapes.push(poly([[cx + 27, cy - 19], [cx + 33, cy - 28], [cx + 35, cy - 16]], '#3a3a42'));
+    shapes.push(circle(cx + 28, cy - 10, 2.2, '#ffd166'));
+    shapes.push(line([[cx - 24, cy], [cx - 42, cy - 8], [cx - 46, cy - 22]], '#3a3a42', 5));
+  }
+  // string lights along both walls
+  if (decor.stringLights) {
+    for (const side of ['left', 'right']) {
+      const pts = [];
+      for (let i = 0; i <= 24; i++) {
+        const at = (i / 24) * 6;
+        const sag = Math.sin((i / 24) * Math.PI * 3) * 0.16;
+        pts.push(side === 'left' ? project(0, at, 3.0 - Math.abs(sag)) : project(at, 0, 3.0 - Math.abs(sag)));
+      }
+      shapes.push(line(pts, '#5c5648', 1.6));
+      for (let i = 1; i < 12; i++) {
+        const [x, y] = pts[i * 2];
+        shapes.push(circle(x, y + 5, 4.5, i % 2 ? '#ffd166' : pal.accent));
+      }
+    }
+  }
+  return shapes;
+}
+
+function shapesToSvg(shapes, background = '#f4efe6') {
+  const fmt = (n) => Math.round(n * 10) / 10;
+  const body = shapes.map((s) => {
+    const opacity = s.opacity ? ` opacity="${s.opacity}"` : '';
+    if (s.type === 'poly') return `<polygon points="${s.points.map(([x, y]) => `${fmt(x)},${fmt(y)}`).join(' ')}" fill="${s.fill}"${opacity}/>`;
+    if (s.type === 'circle') return `<circle cx="${fmt(s.cx)}" cy="${fmt(s.cy)}" r="${s.r}" fill="${s.fill}"${opacity}/>`;
+    if (s.type === 'ellipse') return `<ellipse cx="${fmt(s.cx)}" cy="${fmt(s.cy)}" rx="${s.rx}" ry="${s.ry}" fill="${s.fill}"${opacity}/>`;
+    if (s.type === 'line') return `<polyline points="${s.points.map(([x, y]) => `${fmt(x)},${fmt(y)}`).join(' ')}" fill="none" stroke="${s.stroke}" stroke-width="${s.width}" stroke-linecap="round"/>`;
+    return '';
+  }).join('\n');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${VIEW.width}" height="${VIEW.height}" viewBox="0 0 ${VIEW.width} ${VIEW.height}">\n<rect width="100%" height="100%" fill="${background}"/>\n${body}\n</svg>\n`;
+}
+
+// --- player UI ---
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+if (params.get('seed')) $('seed').value = params.get('seed');
+if (params.get('theme') && THEMES[params.get('theme')]) $('theme').value = params.get('theme');
+
+function drawShapes(ctx, shapes, scale = 1) {
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#f4efe6';
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  for (const s of shapes) {
+    ctx.globalAlpha = s.opacity ?? 1;
+    if (s.type === 'poly') {
+      ctx.beginPath();
+      s.points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      ctx.closePath(); ctx.fillStyle = s.fill; ctx.fill();
+    } else if (s.type === 'circle') {
+      ctx.beginPath(); ctx.arc(s.cx, s.cy, s.r, 0, Math.PI * 2);
+      ctx.fillStyle = s.fill; ctx.fill();
+    } else if (s.type === 'ellipse') {
+      ctx.beginPath(); ctx.ellipse(s.cx, s.cy, s.rx, s.ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = s.fill; ctx.fill();
+    } else if (s.type === 'line') {
+      ctx.beginPath();
+      s.points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      ctx.strokeStyle = s.stroke; ctx.lineWidth = s.width; ctx.lineCap = 'round'; ctx.stroke();
+    }
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+function currentScene() {
+  return buildScene($('seed').value || 'cozy-1', $('theme').value || null);
+}
+function render() {
+  const scene = currentScene();
+  drawShapes($('room').getContext('2d'), sceneToShapes(scene));
+  $('status').textContent = `seed "${scene.seed}" · theme ${scene.theme} · ${scene.items.map(i => i.kind).join(', ')}${scene.decor.cat ? ' · cat included' : ''}`;
+  return scene;
+}
+function renderThumbs() {
+  const base = ($('seed').value || 'cozy').replace(/-\d+$/, '');
+  $('thumbs').innerHTML = '';
+  for (let i = 1; i <= 6; i++) {
+    const seed = `${base}-${i + 10}`;
+    const c = document.createElement('canvas');
+    c.width = 410; c.height = 215; c.title = seed;
+    drawShapes(c.getContext('2d'), sceneToShapes(buildScene(seed, $('theme').value || null)), 0.5);
+    c.onclick = () => { $('seed').value = seed; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+    $('thumbs').appendChild(c);
+  }
+}
+function download(href, name) {
+  const a = document.createElement('a'); a.href = href; a.download = name; a.click();
+}
+$('seed').oninput = () => { render(); };
+$('seed').onchange = renderThumbs;
+$('theme').onchange = () => { render(); renderThumbs(); };
+$('randomSeed').onclick = () => {
+  $('seed').value = 'room-' + Math.random().toString(36).slice(2, 8);
+  render(); renderThumbs();
+};
+$('exportPng').onclick = () => {
+  download($('room').toDataURL('image/png'), `isoseed-${$('seed').value || 'room'}.png`);
+  $('status').textContent = 'Exported PNG.';
+};
+$('exportSvg').onclick = () => {
+  const svg = shapesToSvg(sceneToShapes(currentScene()));
+  download(URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })), `isoseed-${$('seed').value || 'room'}.svg`);
+  $('status').textContent = 'Exported SVG.';
+};
+$('copyLink').onclick = async () => {
+  const theme = $('theme').value ? `&theme=${$('theme').value}` : '';
+  await navigator.clipboard.writeText(`${location.origin}${location.pathname}?seed=${encodeURIComponent($('seed').value)}${theme}`);
+  $('status').textContent = 'Link copied — same seed, same room.';
+};
+render();
+renderThumbs();
+</script>
+</body>
+</html>
